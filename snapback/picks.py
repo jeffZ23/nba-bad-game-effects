@@ -26,6 +26,11 @@ def upcoming(box: pd.DataFrame, schedule: pd.DataFrame, day: pd.Timestamp, seaso
     return rows.assign(date=day, season=season)
 
 
+def not_started(schedule: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
+    """In-play prices already know part of the result, so never compare against them."""
+    return schedule[pd.to_datetime(schedule["game_date_time"], utc=True) > now]
+
+
 def watchlist(box: pd.DataFrame, schedule: pd.DataFrame, day: pd.Timestamp, season: int) -> pd.DataFrame:
     rows = upcoming(box, schedule, day, season)
     f = features.build(pd.concat([box[box["date"] < day], rows], ignore_index=True))
@@ -50,6 +55,8 @@ def compare(watch: pd.DataFrame, book: pd.DataFrame) -> pd.DataFrame:
     """Join real lines (player, book, line) and say which clear the bar."""
     m = watch.assign(k=watch["player"].map(_key)).merge(
         book.assign(k=book["player"].map(_key)).drop(columns="player"), on="k").drop(columns="k")
+    if "side" in m:  # some books quote Over and Under separately
+        m = m[m["side"].isna() | (m["side"] == m["bet"])].reset_index(drop=True)
     over = m["bet"] == "Over"
 
     def clears(col):
@@ -62,6 +69,9 @@ def compare(watch: pd.DataFrame, book: pd.DataFrame) -> pd.DataFrame:
 def log_lines(book: pd.DataFrame, day: pd.Timestamp, path: Path) -> None:
     """Keep every real line seen, so a true backtest becomes possible later."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    book = book.dropna(subset=["line"])
+    if "side" in book:
+        book = book.assign(book=book["book"] + ("-" + book["side"].str.lower()).fillna(""))
     book.assign(date=day.date(), logged_at=pd.Timestamp.now(tz="UTC").isoformat())[
         ["date", "player", "book", "line", "logged_at"]].to_csv(
         path, mode="a", header=not path.exists(), index=False)

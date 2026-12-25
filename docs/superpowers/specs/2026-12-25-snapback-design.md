@@ -42,4 +42,4 @@ fixed before any result was seen.
 
 ## Left for later
 
-Polymarket lines, paper-bet ledger, injury reports, rebounds and PRA.
+Past Polymarket prices, paper-bet ledger, injury reports, rebounds and PRA.

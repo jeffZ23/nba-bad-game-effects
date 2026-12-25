@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import backtest, data, features, kalshi, lines, picks
+from . import backtest, data, features, kalshi, lines, picks, polymarket
 
 
 def main() -> None:
@@ -16,6 +16,7 @@ def main() -> None:
     q.add_argument("--date", type=pd.Timestamp, help="US Eastern date, default today")
     q.add_argument("--lines", type=Path, help="CSV of real lines: player,book,line")
     q.add_argument("--kalshi", action="store_true", help="compare with live Kalshi lines")
+    q.add_argument("--polymarket", action="store_true", help="compare with live Polymarket lines")
     sub.add_parser("kalshi-fetch", help="save past Kalshi prices (slow, resumable)")
     sub.add_parser("kalshi-backtest", help="profit or loss at real Kalshi prices")
     a = p.parse_args()
@@ -41,16 +42,21 @@ def main() -> None:
     print(f"Box scores up to {box.loc[box['date'] < day, 'date'].max():%Y-%m-%d}. Watchlist for {day:%Y-%m-%d}:")
     print(watch.drop(columns="date").round(1).to_string(index=False) if len(watch) else "Nobody qualifies.")
     books = [pd.read_csv(a.lines)] if a.lines else []
+    ahead = picks.not_started(schedule, pd.Timestamp.now(tz="UTC"))
     if a.kalshi:
-        books.append(kalshi.today(schedule, day))
+        books.append(kalshi.today(ahead, day))
+    if a.polymarket:
+        books.append(polymarket.today(ahead, day))
     if books:
         book = pd.concat(books)
         picks.log_lines(book, day, a.data / "line_log.csv")
         found = picks.compare(watch, book)
         cols = ["player", "bet", "book", "line", "line_smart", "verdict"]
-        cols += [c for c in ("strike", "over_price", "under_price") if c in found]
+        cols += [c for c in ("strike", "price", "over_price", "under_price", "note") if c in found]
         print("\nAgainst real lines:")
-        print(found[cols].to_string(index=False) if len(found) else "No listed player is on the watchlist.")
+        print(found[cols].to_string(index=False, na_rep="") if len(found) else "No listed player is on the watchlist.")
+        if a.polymarket:
+            print("\nPolymarket: if a player does not take the court, Over loses.")
 
 
 if __name__ == "__main__":

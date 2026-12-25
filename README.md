@@ -9,12 +9,20 @@ snapback fetch                      # download or update box scores
 snapback backtest                   # measure the effect, about 10 seconds
 snapback picks                      # today's watchlist
 snapback picks --kalshi             # compare with live Kalshi lines
+snapback picks --polymarket         # compare with live Polymarket lines (both flags work together)
 snapback picks --lines lines.csv    # compare with lines you typed in (columns: player,book,line)
 snapback kalshi-fetch               # save past Kalshi prices (slow, stop and rerun freely)
 snapback kalshi-backtest            # profit or loss at those real prices
 ```
 
 Every real line compared is kept in `data/line_log.csv`.
+
+Polymarket books are often thin and one-sided hours before tip-off, so its
+`line` is the points total at which buying that side right now, fee included,
+costs the same as a -110 bet. "No fair price" means nobody is offering one.
+"Priced as OUT" means the market expects the player to sit. **On Polymarket an
+Over loses if the player never takes the court**; Kalshi settles at a fair price
+instead. Only live prices are supported, not past ones.
 
 Kalshi publishes settled player-points markets for free, back to December 2025.
 Its request quota is per IP address, so run `kalshi-fetch` on your own computer:

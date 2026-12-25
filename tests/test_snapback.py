@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from snapback import backtest, features, kalshi, lines, picks
+from snapback import backtest, features, kalshi, lines, picks, polymarket
 
 
 def make_box(points, minutes=None, fga=None, player_id=1, start="2025-11-01", season=2026):
@@ -146,3 +146,64 @@ def test_kalshi_implied_line_reads_the_whole_ladder():
     m = kalshi.main_line(q).set_index("player")
     assert m.loc["A B", "implied"] == pytest.approx(12.0)
     assert np.isnan(m.loc["C D", "implied"])  # one-sided ladder: do not guess
+
+
+def pm_market(player, line, bid, ask, **extra):
+    return {"sportsMarketType": "points", "question": f"{player}: Points O/U {line}", "line": line, "bestBid": bid,
+            "bestAsk": ask, "outcomes": '["Yes", "No"]', "acceptingOrders": True, "closed": False,
+            "feesEnabled": True, "feeSchedule": {"rate": 0.05, "exponent": 1}, **extra}
+
+
+def pm_lines(*markets):
+    return polymarket.lines_from(list(markets)).set_index(["player", "side"])
+
+
+def test_polymarket_slug():
+    assert polymarket.slug(pd.Timestamp("2026-12-25"), "SA", "NY") == "nba-sas-nyk-2026-12-25"
+
+
+def test_polymarket_line_is_what_the_bet_costs_not_the_midpoint():
+    d = pm_lines(pm_market("A B", 9.5, 0.03, 0.70), pm_market("A B", 14.5, 0.03, 0.40))
+    # Cost with fee: 0.7105 at 9.5 and 0.412 at 14.5, so 0.524 falls between them.
+    assert d.loc[("A B", "Over"), "line"] == pytest.approx(9.5 + 5 * (0.7105 - 0.524) / (0.7105 - 0.412), abs=0.01)
+    assert np.isnan(d.loc[("A B", "Under"), "line"])
+    assert d.loc[("A B", "Under"), "note"] == "no fair price"
+
+
+def test_polymarket_under_uses_the_bid():
+    d = pm_lines(pm_market("A B", 9.5, 0.68, 0.70), pm_market("A B", 14.5, 0.38, 0.40))
+    # An Under costs more at a lower strike and is worse than the midpoint of about 12.8.
+    assert 12 < d.loc[("A B", "Under"), "line"] > d.loc[("A B", "Over"), "line"] - 1
+    assert d.loc[("A B", "Under"), "price"] == pytest.approx(1 - 0.38)
+
+
+def test_polymarket_flags_a_player_priced_as_out():
+    d = pm_lines(*[pm_market("Luka Dončić", x, 0.001, 0.01) for x in (9.5, 14.5, 33.5)])
+    assert d["line"].isna().all()
+    assert (d["note"] == "priced as OUT").all()
+
+
+def test_polymarket_skips_other_and_closed_markets():
+    d = polymarket.lines_from([pm_market("A B", 9.5, 0.4, 0.5, closed=True), pm_market("A B", 9.5, 0.4, 0.5, sportsMarketType="rebounds")])
+    assert d.empty
+
+
+def test_compare_uses_only_the_matching_side():
+    watch = pd.DataFrame({"player": ["A B"], "bet": ["Over"], "single_line": [12.0], "parlay_line": [11.0]})
+    book = pd.DataFrame({"player": ["A B", "A B"], "book": "polymarket", "line": [11.5, 20.0], "side": ["Over", "Under"]})
+    m = picks.compare(watch, book)
+    assert m["line"].tolist() == [11.5] and m["verdict"].tolist() == ["single"]
+
+
+def test_log_keeps_its_columns_when_lines_have_sides(tmp_path):
+    f = tmp_path / "log.csv"
+    day = pd.Timestamp("2026-12-25")
+    picks.log_lines(pd.DataFrame({"player": ["A"], "book": ["x"], "line": [9.5]}), day, f)
+    picks.log_lines(pd.DataFrame({"player": ["A", "A"], "book": "polymarket", "line": [9.5, np.nan], "side": ["Over", "Under"]}), day, f)
+    log = pd.read_csv(f)
+    assert log["book"].tolist() == ["x", "polymarket-over"]
+
+
+def test_started_games_are_dropped():
+    s = pd.DataFrame({"game_id": [1, 2], "game_date_time": pd.to_datetime(["2026-12-25T17:00Z", "2026-12-25T20:00Z"])})
+    assert picks.not_started(s, pd.Timestamp("2026-12-25T18:00Z"))["game_id"].tolist() == [2]
