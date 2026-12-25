@@ -17,6 +17,12 @@ prints a daily watchlist. NBA only, points only, player props only.
    say how wrong a book would have to be, but cannot prove profit.
 3. Collect live lines only: free, but no answer for months. Complements 2.
 
+**Update, same day:** Kalshi's settled markets turned out to be public, so a
+free backtest at real prices is possible. `kalshi-backtest` takes the strike
+nearest 50%, buys at the ask on the last hourly quote before tip-off, adds the
+fee, and compares with betting ordinary games the same way. These rules were
+fixed before any result was seen.
+
 ## Rules (fixed before looking at any result)
 
 - Baseline: exponentially weighted average of points (half-life 15 games), using
@@ -36,4 +42,4 @@ prints a daily watchlist. NBA only, points only, player props only.
 
 ## Left for later
 
-Line collectors, paper-bet ledger, injury reports, rebounds and PRA.
+Polymarket lines, paper-bet ledger, injury reports, rebounds and PRA.

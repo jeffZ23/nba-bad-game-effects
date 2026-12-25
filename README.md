@@ -8,16 +8,24 @@ pip install -e ".[dev]"
 snapback fetch                      # download or update box scores
 snapback backtest                   # measure the effect, about 10 seconds
 snapback picks                      # today's watchlist
-snapback picks --lines lines.csv    # compare with real lines (columns: player,book,line)
+snapback picks --kalshi             # compare with live Kalshi lines
+snapback picks --lines lines.csv    # compare with lines you typed in (columns: player,book,line)
+snapback kalshi-fetch               # save past Kalshi prices (slow, stop and rerun freely)
+snapback kalshi-backtest            # profit or loss at those real prices
 ```
 
-Real lines passed to `--lines` are kept in `data/line_log.csv`, so a backtest
-on real prices becomes possible later.
+Every real line compared is kept in `data/line_log.csv`.
+
+Kalshi publishes settled player-points markets for free, back to December 2025.
+Its request quota is per IP address, so run `kalshi-fetch` on your own computer:
+shared cloud addresses are usually out of quota. PrizePicks blocks programs, so
+type its lines into a CSV. Kalshi strikes are 5 points apart; the tool works out
+the 50% point from all strikes before comparing.
 
 ## What the data says so far
 
-No real historical prop lines were used. Lines are simulated, so nothing here
-proves profit.
+These results use simulated lines, so nothing here proves profit. Run
+`kalshi-fetch` and `kalshi-backtest` for the answer at real prices.
 
 Holdout results (October 2025 to 23 December 2026; break-even at -110 is 52.4%):
 

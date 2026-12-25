@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from snapback import backtest, features, lines, picks
+from snapback import backtest, features, kalshi, lines, picks
 
 
 def make_box(points, minutes=None, fga=None, player_id=1, start="2025-11-01", season=2026):
@@ -108,3 +108,41 @@ def test_upcoming_rows_have_no_outcome_and_count_missed_games():
     r = picks.upcoming(box, schedule, pd.Timestamp("2025-12-01"), 2026).set_index("player")
     assert r["missed"].to_dict() == {"P1": 0, "P2": 2}
     assert (r["home"] == 0).all() and "points" not in r
+
+
+def test_kalshi_ticker():
+    assert kalshi.event_ticker(pd.Timestamp("2026-12-25"), "SA", "NY") == "KXNBAPTS-26DEC25SASNYK"
+
+
+def test_kalshi_uses_only_quotes_from_before_tip(monkeypatch):
+    tip = pd.Timestamp("2026-12-24T03:30Z")
+    end = int(tip.timestamp())
+
+    def candle(ts, price):
+        return {"end_period_ts": ts, "yes_bid": {"close_dollars": price}, "yes_ask": {"close_dollars": price}}
+
+    market = {"ticker": "T", "no_sub_title": "A B: 10+", "floor_strike": 9.5, "result": "yes"}
+    reply = {"markets": [
+        {"market_ticker": "T", "candlesticks": [candle(end - 1800, "0.50"), candle(end + 1800, "0.99")]}]}
+    monkeypatch.setattr(kalshi, "get", lambda path, **q: reply)
+    assert kalshi.before_tip([market], tip) == [
+        {"player": "A B", "strike": 9.5, "bid": 0.5, "ask": 0.5, "result": "yes"}]
+
+
+def test_kalshi_bets_pay_the_ask_and_drop_voids():
+    day = pd.Timestamp("2026-12-01")
+    q = pd.DataFrame({"date": day, "player": ["A B", "A B", "C D"], "strike": [19.5, 24.5, 9.5],
+                      "bid": [0.48, 0.20, 0.5], "ask": [0.52, 0.24, 0.52], "result": ["no", "no", "scalar"]})
+    m = kalshi.bets(pd.DataFrame({"date": day, "player": ["A B", "C D"]}), q)
+    assert m["strike"].tolist() == [19.5]
+    assert m["over_cost"].iloc[0] == pytest.approx(0.52 + 0.07 * 0.52 * 0.48)
+    assert m["under_won"].iloc[0] == 1
+
+
+def test_kalshi_implied_line_reads_the_whole_ladder():
+    # 9.5 trades at 65%, so the market's coin-flip number is well above 9.5.
+    q = pd.DataFrame({"date": pd.Timestamp("2026-12-25"), "player": ["A B"] * 3 + ["C D"], "strike": [9.5, 14.5, 19.5, 9.5],
+                      "bid": [0.64, 0.34, 0.1, 0.60], "ask": [0.66, 0.36, 0.12, 0.62], "result": ""})
+    m = kalshi.main_line(q).set_index("player")
+    assert m.loc["A B", "implied"] == pytest.approx(12.0)
+    assert np.isnan(m.loc["C D", "implied"])  # one-sided ladder: do not guess
