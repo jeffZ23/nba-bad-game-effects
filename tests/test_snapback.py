@@ -1,0 +1,110 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from snapback import backtest, features, lines, picks
+
+
+def make_box(points, minutes=None, fga=None, player_id=1, start="2025-11-01", season=2026):
+    n = len(points)
+    return pd.DataFrame({
+        "game_id": np.arange(n) + player_id * 1000, "season": season,
+        "date": pd.date_range(start, periods=n, freq="2D"),
+        "player_id": player_id, "player": f"P{player_id}", "team_id": 1, "team": "AAA",
+        "opp_id": 2, "opp": "BBB", "minutes": minutes or [34.0] * n,
+        "points": np.array(points, float), "fga": fga or [18.0] * n, "fta": 5.0,
+        "opp_score": 110.0, "home": 1.0})
+
+
+STEADY = [22, 26, 24, 23, 25, 27, 21, 24, 25, 23, 24, 26]
+
+
+def test_bad_game_flags_the_next_game_only():
+    f = features.build(make_box(STEADY + [6, 25, 24]))
+    assert f["event"].tolist()[12:] == ["none", "bad", "none"]
+    assert f.loc[13, "cause"] == "shooting"
+    assert f.loc[13, "baseline"] == pytest.approx(24, abs=1)
+
+
+def test_hot_game():
+    f = features.build(make_box(STEADY + [45, 25]))
+    assert f.loc[13, "event"] == "hot"
+
+
+@pytest.mark.parametrize("minutes,fga,cause", [(12.0, 5.0, "minutes"), (34.0, 7.0, "volume")])
+def test_cause(minutes, fga, cause):
+    f = features.build(make_box(STEADY + [6, 25], [34.0] * 12 + [minutes, 34.0], [18.0] * 12 + [fga, 18.0]))
+    assert f.loc[13, "cause"] == cause
+
+
+def test_no_leakage_from_the_predicted_game():
+    cols = ["baseline", "base_sd", "form_long", "last5", "last_z", "event", "cause", "opp_def", *lines.FEATURES]
+    a = features.build(make_box(STEADY + [6, 25]))
+    changed = make_box(STEADY + [6, 60])
+    changed.loc[13, ["minutes", "fga", "opp_score"]] = [48, 40, 160]
+    pd.testing.assert_series_equal(a.loc[13, cols], features.build(changed).loc[13, cols])
+
+
+def test_long_gap_is_not_an_event():
+    box = make_box(STEADY + [6, 25])
+    box.loc[13, "date"] += pd.Timedelta(days=30)
+    assert features.build(box).loc[13, "event"] == "none"
+
+
+def test_players_do_not_mix():
+    f = features.build(pd.concat([make_box(STEADY + [6]), make_box([5] * 13, player_id=2)]))
+    assert f[f.player_id == 2]["n_prior"].tolist() == list(range(13))
+    assert f[f.player_id == 2]["last_points"].iloc[0] != 6
+
+
+def test_half_lines_never_push():
+    assert lines.to_half(np.array([24.0, 24.9])).tolist() == [24.5, 24.5]
+
+
+def test_median_regression_ignores_outliers():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.normal(size=(4000, len(lines.FEATURES))), columns=lines.FEATURES)
+    df["points"] = 20 + 3 * df["form_long"] + rng.normal(size=4000)
+    df.loc[:300, "points"] += 100
+    beta = lines.fit_median(df)
+    assert beta[0] == pytest.approx(20, abs=0.3)
+    assert beta[1] == pytest.approx(3, abs=0.2)
+
+
+def test_smart_line_never_trains_on_its_own_season():
+    rng = np.random.default_rng(1)
+    parts = [make_box(rng.poisson(24, 40), season=s, start=f"{s-1}-11-01", player_id=p)
+             for s in (2024, 2025, 2026) for p in (1, 2, 3)]
+    box = pd.concat(parts, ignore_index=True)
+    box["game_id"] += box["season"] * 100000
+    f = features.build(box)
+    before = lines.add_lines(f)
+    f.loc[f.season == 2026, "points"] += 50
+    after = lines.add_lines(f)
+    mask = before.season == 2026
+    np.testing.assert_allclose(before[mask]["fair"], after[mask]["fair"])
+
+
+def test_hit_rate_direction_and_shift():
+    d = pd.DataFrame({"event": ["bad", "bad", "hot", "hot"], "points": [25, 20, 20, 25],
+                      "line_x": [22.5] * 4, "player_id": [1, 2, 3, 4]})
+    assert backtest.hits(d, "line_x").tolist() == [True, False, True, False]
+    # Book overreacts by 3: Over line drops to 19.5, Under line rises to 25.5.
+    assert backtest.hits(d, "line_x", overreaction=3).all()
+
+
+def test_verdicts_and_name_matching():
+    watch = pd.DataFrame({"player": ["Luka Dončić", "P.J. Hot"], "bet": ["Over", "Under"],
+                          "single_line": [27.5, 16.5], "parlay_line": [26.5, 18.5]})
+    book = pd.DataFrame({"player": ["Luka Doncic", "Luka Doncic", "PJ Hot", "PJ Hot"], "book": "x",
+                         "line": [28.5, 27.5, 18.5, 15.5]})
+    assert picks.compare(watch, book)["verdict"].tolist() == ["pass", "single", "single or parlay", "pass"]
+
+
+def test_upcoming_rows_have_no_outcome_and_count_missed_games():
+    box = pd.concat([make_box(STEADY), make_box(STEADY[:10], player_id=2)], ignore_index=True)
+    schedule = pd.DataFrame({"game_id": [9], "game_date": ["2025-12-01"], "home_id": [2], "away_id": [1],
+                             "home_abbreviation": ["BBB"], "away_abbreviation": ["AAA"]})
+    r = picks.upcoming(box, schedule, pd.Timestamp("2025-12-01"), 2026).set_index("player")
+    assert r["missed"].to_dict() == {"P1": 0, "P2": 2}
+    assert (r["home"] == 0).all() and "points" not in r
