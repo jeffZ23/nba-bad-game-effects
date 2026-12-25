@@ -61,20 +61,29 @@ def _row(m: dict, bid, ask) -> dict:
             "bid": float(bid), "ask": float(ask), "result": m.get("result", "")}
 
 
-def before_tip(listed: list[dict], tip: pd.Timestamp) -> list[dict]:
+def _candles(names: list[str], archived: bool, **window) -> dict[str, list[dict]]:
+    """Hourly quotes per market. Archived markets are only served one at a time."""
+    if archived:
+        return {t: get(f"/historical/markets/{t}/candlesticks", **window)["candlesticks"] for t in names}
+    found = {}
+    for i in range(0, len(names), 100):
+        got = get("/markets/candlesticks", market_tickers=",".join(names[i:i + 100]), **window)
+        found |= {m["market_ticker"]: m["candlesticks"] for m in got.get("markets", [])}
+    return found
+
+
+def before_tip(listed: list[dict], tip: pd.Timestamp, archived: bool = False) -> list[dict]:
     """The last hourly quote that closed at or before tip-off, for every strike."""
     markets = {m["ticker"]: m for m in listed}
-    end, names, rows = int(tip.timestamp()), list(markets), []
-    for i in range(0, len(names), 100):
-        got = get("/markets/candlesticks", market_tickers=",".join(names[i:i + 100]),
-                  start_ts=end - 6 * 3600, end_ts=end, period_interval=60)
-        for m in got.get("markets", []):
-            candles = [c for c in m["candlesticks"] if c["end_period_ts"] <= end
-                       and c["yes_bid"].get("close_dollars") and c["yes_ask"].get("close_dollars")]
-            if candles:
-                last = max(candles, key=lambda c: c["end_period_ts"])
-                rows.append(_row(markets[m["market_ticker"]], last["yes_bid"]["close_dollars"],
-                                 last["yes_ask"]["close_dollars"]))
+    close = "close" if archived else "close_dollars"  # both are dollar strings
+    end, rows = int(tip.timestamp()), []
+    for ticker, candles in _candles(list(markets), archived, start_ts=end - 6 * 3600, end_ts=end,
+                                    period_interval=60).items():
+        candles = [c for c in candles if c["end_period_ts"] <= end
+                   and c["yes_bid"].get(close) and c["yes_ask"].get(close)]
+        if candles:
+            last = max(candles, key=lambda c: c["end_period_ts"])
+            rows.append(_row(markets[ticker], last["yes_bid"][close], last["yes_ask"][close]))
     return rows
 
 
@@ -89,8 +98,9 @@ def collect(schedule: pd.DataFrame, folder: Path, now: pd.Timestamp) -> None:
         path = folder / f"{event}.json"
         if path.exists():
             continue
-        listed = recent.get(event) or get("/historical/markets", event_ticker=event, limit=1000).get("markets", [])
-        rows = before_tip(listed, g.tip)
+        archived = not recent.get(event)
+        listed = get("/historical/markets", event_ticker=event, limit=1000).get("markets", []) if archived else recent[event]
+        rows = before_tip(listed, g.tip, archived)
         path.write_text(json.dumps({"date": str(g.day.date()), "rows": rows}))
         if n % 25 == 0:
             print(f"{n}/{len(s)} {event}", file=sys.stderr, flush=True)

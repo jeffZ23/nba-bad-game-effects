@@ -207,3 +207,18 @@ def test_log_keeps_its_columns_when_lines_have_sides(tmp_path):
 def test_started_games_are_dropped():
     s = pd.DataFrame({"game_id": [1, 2], "game_date_time": pd.to_datetime(["2026-12-25T17:00Z", "2026-12-25T20:00Z"])})
     assert picks.not_started(s, pd.Timestamp("2026-12-25T18:00Z"))["game_id"].tolist() == [2]
+
+
+def test_kalshi_archived_games_use_the_archive_endpoint(monkeypatch, tmp_path):
+    # Kalshi moves old markets: the live endpoint then answers with nothing.
+    end = int(pd.Timestamp("2026-04-01T23:00Z").timestamp())
+    market = {"ticker": "T", "no_sub_title": "A B: 10+", "floor_strike": 9.5, "result": "yes"}
+    candle = {"end_period_ts": end - 1800, "yes_bid": {"close": "0.4800"}, "yes_ask": {"close": "0.5200"}}
+    replies = {"/events": {"events": []}, "/markets/candlesticks": {"markets": []},
+               "/historical/markets": {"markets": [market]},
+               "/historical/markets/T/candlesticks": {"candlesticks": [candle]}}
+    monkeypatch.setattr(kalshi, "get", lambda path, **q: replies[path])
+    games = pd.DataFrame({"game_date": ["2026-04-01"], "game_date_time": ["2026-04-01T23:00Z"],
+                          "away_abbreviation": ["ATL"], "home_abbreviation": ["ORL"]})
+    kalshi.collect(games, tmp_path, pd.Timestamp("2026-12-25", tz="UTC"))
+    assert kalshi.load(tmp_path)[["strike", "bid", "ask", "result"]].values.tolist() == [[9.5, 0.48, 0.52, "yes"]]
