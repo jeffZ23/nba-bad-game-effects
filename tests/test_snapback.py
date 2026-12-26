@@ -1,3 +1,6 @@
+import http.client
+import io
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -222,3 +225,17 @@ def test_kalshi_archived_games_use_the_archive_endpoint(monkeypatch, tmp_path):
                           "away_abbreviation": ["ATL"], "home_abbreviation": ["ORL"]})
     kalshi.collect(games, tmp_path, pd.Timestamp("2026-12-25", tz="UTC"))
     assert kalshi.load(tmp_path)[["strike", "bid", "ask", "result"]].values.tolist() == [[9.5, 0.48, 0.52, "yes"]]
+
+
+def test_kalshi_retries_a_dropped_connection(monkeypatch):
+    replies = [http.client.RemoteDisconnected("closed"), http.client.IncompleteRead(b""), io.BytesIO(b'{"ok": 1}')]
+
+    def urlopen(url, timeout):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(kalshi.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(kalshi.time, "sleep", lambda s: None)
+    assert kalshi.get("/x") == {"ok": 1}

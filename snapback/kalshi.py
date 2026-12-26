@@ -2,6 +2,7 @@
 
 Public read-only endpoints. No account, no orders.
 """
+import http.client
 import json
 import random
 import sys
@@ -35,7 +36,7 @@ def get(path: str, **query) -> dict:
             if e.code != 429 and e.code < 500:
                 raise
             time.sleep(float(e.headers.get("x-ratelimit-reset") or 2) + random.random())
-        except (urllib.error.URLError, TimeoutError):
+        except (OSError, http.client.HTTPException):  # dropped or timed out
             time.sleep(2)
     raise RuntimeError(f"Kalshi kept refusing: {url}")
 
