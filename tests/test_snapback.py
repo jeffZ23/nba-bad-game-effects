@@ -239,3 +239,24 @@ def test_kalshi_retries_a_dropped_connection(monkeypatch):
     monkeypatch.setattr(kalshi.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(kalshi.time, "sleep", lambda s: None)
     assert kalshi.get("/x") == {"ok": 1}
+
+
+def test_kalshi_does_not_mark_a_game_done_when_its_prices_are_missing(monkeypatch, tmp_path):
+    market = {"ticker": "T", "no_sub_title": "A B: 10+", "floor_strike": 9.5, "result": "yes"}
+    replies = {"/events": {"events": []}, "/historical/markets": {"markets": [market]},
+               "/historical/markets/T/candlesticks": {"candlesticks": []}}
+    monkeypatch.setattr(kalshi, "get", lambda path, **q: replies[path])
+    games = pd.DataFrame({"game_date": ["2026-04-01"], "game_date_time": ["2026-04-01T23:00Z"],
+                          "away_abbreviation": ["ATL"], "home_abbreviation": ["ORL"]})
+    kalshi.collect(games, tmp_path, pd.Timestamp("2026-12-25", tz="UTC"))
+    assert not list(tmp_path.iterdir())
+
+
+def test_kalshi_says_why_it_gave_up(monkeypatch):
+    def urlopen(url, timeout):
+        raise http.client.RemoteDisconnected("closed")
+
+    monkeypatch.setattr(kalshi.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(kalshi.time, "sleep", lambda s: None)
+    with pytest.raises(RuntimeError, match="RemoteDisconnected"):
+        kalshi.get("/x")

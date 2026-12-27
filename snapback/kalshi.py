@@ -28,6 +28,7 @@ TRIES = 60
 def get(path: str, **query) -> dict:
     """GET that waits as long as Kalshi asks. The quota is per IP address, often shared."""
     url = f"{API}{path}?{urllib.parse.urlencode(query)}"
+    why = None
     for _ in range(TRIES):
         try:
             with urllib.request.urlopen(url, timeout=30) as r:
@@ -35,10 +36,12 @@ def get(path: str, **query) -> dict:
         except urllib.error.HTTPError as e:
             if e.code != 429 and e.code < 500:
                 raise
+            why = e
             time.sleep(float(e.headers.get("x-ratelimit-reset") or 2) + random.random())
-        except (OSError, http.client.HTTPException):  # dropped or timed out
+        except (OSError, http.client.HTTPException) as e:  # dropped or timed out
+            why = e
             time.sleep(2)
-    raise RuntimeError(f"Kalshi kept refusing: {url}")
+    raise RuntimeError(f"Gave up after {TRIES} tries, last error {why!r}: {url}")
 
 
 def event_ticker(day: pd.Timestamp, away: str, home: str) -> str:
@@ -102,7 +105,10 @@ def collect(schedule: pd.DataFrame, folder: Path, now: pd.Timestamp) -> None:
         archived = not recent.get(event)
         listed = get("/historical/markets", event_ticker=event, limit=1000).get("markets", []) if archived else recent[event]
         rows = before_tip(listed, g.tip, archived)
-        path.write_text(json.dumps({"date": str(g.day.date()), "rows": rows}))
+        if rows or not listed:
+            path.write_text(json.dumps({"date": str(g.day.date()), "rows": rows}))
+        else:
+            print(f"No prices before tip-off, will retry next time: {event}", file=sys.stderr, flush=True)
         if n % 25 == 0:
             print(f"{n}/{len(s)} {event}", file=sys.stderr, flush=True)
 
